@@ -9,6 +9,7 @@ It runs a small INT8 model that recognizes motion (walk / run / jump) from phone
 - Motion-recognition inference runs on the RTL array: hardware scores bit-exact with NumPy, **63 / 63** held-out windows correct
 - Cross-day test on a new recording: accuracy fell to 40%; after fixing the features and the data it reached **96.4%**, and the array again matches NumPy exactly (**80 / 83**)
 - Synthesized with Yosys 0.70: **~14.4K generic cells**, including 768 flip-flops
+- SystemVerilog verification: self-checking, coverage-driven (25 / 25 a × b cross bins) and class-based (UVM-style) testbenches; a deliberately injected reset bug was caught (855 / 1,001 and 871 / 1,000 checks failed)
 
 ## Why I built this
 
@@ -123,6 +124,8 @@ These are generic Yosys cells, not a standard-cell area; the count changes with 
 | `tb/tb_infer_mag.v` | Runs the magnitude model on the 4×4 array (83 windows) |
 | `tb/tb_mac.sv` | SystemVerilog MAC testbench: constrained-random stimulus, reference model, assertions |
 | `tb/tb_array.sv` | SystemVerilog 4×4 array testbench: generates random matrices and checks every element with `assert` |
+| `tb/tb_mac_coverage.sv` | MAC testbench with functional coverage counters (reset/enable, operand ranges, a × b cross) and biased random stimulus |
+| `tb/tb_mac_class.sv` | Class-based MAC testbench in the UVM style: transaction, scoreboard (reference model) and driver |
 | `python/data/` | phyphox recordings: `walk/run/jump.csv` (day 1) and `*_new.csv` (day 2) |
 
 ## Verification
@@ -138,9 +141,15 @@ These are generic Yosys cells, not a standard-cell area; the count changes with 
 | Magnitude model on 4×4 array | 83 day-2 test windows, scores vs. NumPy | ✅ PASS, 80 / 83 correct |
 | MAC (SystemVerilog) | 1,001 constrained-random checks with assertions | ✅ PASS |
 | 4×4 array (SystemVerilog) | 500 random matrix multiplications, self-contained reference model | ✅ PASS |
+| MAC coverage (SystemVerilog) | a × b cross coverage, 5 × 5 bins | ✅ 25 / 25 bins hit (13 / 25 with plain random) |
+| MAC class-based (SystemVerilog) | 1,000 transactions checked by a scoreboard | ✅ PASS |
 
 **SystemVerilog testbenches.** `tb_mac.sv` and `tb_array.sv` generate their own random stimulus (`$urandom_range` controls how often reset and enable occur), compute the expected result inside the testbench, and check it with immediate assertions, so no Python or .hex files are needed.
 To make sure the testbench actually catches bugs, I broke the MAC on purpose: removing the `else` before `if (en)` makes reset lose priority when `rst` and `en` are both high. The assertions flagged it in 855 of 1,001 checks, even though the reset line was still in the code.
+
+**Functional coverage.** Passing every check only proves the tests that ran. `tb_mac_coverage.sv` counts which input cases were actually exercised: reset/enable combinations, five ranges for each operand (-128, negative, 0, positive, 127), and the 5 × 5 cross of a and b. With plain `$urandom` only 13 of 25 a × b bins were hit; -128 × -128, the largest product, was never tested. Biasing the stimulus (10% each for -128, 0 and 127) reached 25 / 25 with the test still passing.
+
+**Class-based testbench.** `tb_mac_class.sv` splits the testbench into the roles a UVM environment uses: a `Txn` class (one random stimulus item), a `Scoreboard` class (reference model `predict()` plus `check()`), and a driver task that applies each transaction to the DUT. Changing the stimulus or the design only touches one of those parts. The same missing-`else` bug was flagged in 871 of 1,000 checks.
 
 **Golden-model flow:**
 
@@ -207,6 +216,10 @@ iverilog -g2012 -o sim rtl/mac.v tb/tb_mac.sv && vvp sim
 # Expected: PASS: 1001 checks, all correct
 iverilog -g2012 -o sim rtl/mac.v rtl/pe.v rtl/systolic_array.v tb/tb_array.sv && vvp sim
 # Expected: PASS: 500 random matrix multiplications
+iverilog -g2012 -o sim rtl/mac.v tb/tb_mac_coverage.sv && vvp sim
+# Expected: PASS: 1001 checks, all correct; a x b  : 25 / 25 bins
+iverilog -g2012 -o sim rtl/mac.v tb/tb_mac_class.sv && vvp sim
+# Expected: PASS: 1000 checks, all correct
 ```
 
 ## What I learned
@@ -232,5 +245,5 @@ iverilog -g2012 -o sim rtl/mac.v rtl/pe.v rtl/systolic_array.v tb/tb_array.sv &&
 - [x] Synthesize with Yosys and report area
 - [x] Test on new recordings from a different day, and fix the features (40% → 96.4%)
 - [x] SystemVerilog self-checking testbenches with assertions
-- [ ] Functional coverage and class-based stimulus (UVM basics)
+- [x] Functional coverage and a class-based testbench (UVM basics)
 - [ ] Run on an FPGA
